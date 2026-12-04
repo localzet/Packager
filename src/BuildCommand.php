@@ -49,6 +49,18 @@ final class BuildCommand
         if (!class_exists(Phar::class) || !extension_loaded('phar')) {
             throw new RuntimeException('The PHP Phar extension is required.');
         }
+        $outputLock = $this->acquireOutputDirectoryLock(dirname($manifest->outputPath()));
+        try {
+            return $this->runLocked($manifest);
+        } finally {
+            @flock($outputLock, LOCK_UN);
+            fclose($outputLock);
+        }
+    }
+
+    /** @return array{binary:string,sha256:string,manifest:string,sbom:string,sbom_sha256:string} */
+    private function runLocked(Manifest $manifest): array
+    {
         if (file_exists($manifest->outputPath()) && is_dir($manifest->outputPath())) {
             throw new RuntimeException('Output path must name the executable file.');
         }
@@ -131,6 +143,21 @@ final class BuildCommand
         } finally {
             $this->removeTree($temporaryDirectory);
         }
+    }
+
+    /** @return resource */
+    private function acquireOutputDirectoryLock(string $directory)
+    {
+        $handle = @fopen($directory, 'r');
+        if (!is_resource($handle)) {
+            throw new RuntimeException('Cannot open the output directory for build locking.');
+        }
+        if (!@flock($handle, LOCK_EX)) {
+            fclose($handle);
+            throw new RuntimeException('Cannot acquire the output directory build lock.');
+        }
+
+        return $handle;
     }
 
     private function createPhar(Manifest $manifest, string $pharPath): void

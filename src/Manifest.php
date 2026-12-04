@@ -304,6 +304,12 @@ final class Manifest
         if (!is_array($projectConfig) || !is_array($lock) || !is_array($installed)) {
             throw new InvalidArgumentException('Composer lock and installed package metadata must be JSON objects.');
         }
+        $lockedContentHash = $lock['content-hash'] ?? null;
+        if (!is_string($lockedContentHash)
+            || !hash_equals(self::composerContentHash($projectConfig), $lockedContentHash)
+        ) {
+            throw new InvalidArgumentException('composer.lock is out of date with composer.json; run composer update.');
+        }
         $requirements = $projectConfig['require'] ?? [];
         if (!is_array($requirements)) {
             throw new InvalidArgumentException('Composer require must be an object of package constraints.');
@@ -360,6 +366,31 @@ final class Manifest
             'packages' => array_values($lockedByName),
             'requirements' => $requirements,
         ];
+    }
+
+    /** @param array<string, mixed> $projectConfig */
+    private static function composerContentHash(array $projectConfig): string
+    {
+        $relevantKeys = [
+            'name',
+            'version',
+            'require',
+            'require-dev',
+            'conflict',
+            'replace',
+            'provide',
+            'minimum-stability',
+            'prefer-stable',
+            'repositories',
+            'extra',
+        ];
+        $relevantContent = array_intersect_key($projectConfig, array_fill_keys($relevantKeys, true));
+        if (isset($projectConfig['config']['platform'])) {
+            $relevantContent['config']['platform'] = $projectConfig['config']['platform'];
+        }
+        ksort($relevantContent);
+
+        return hash('md5', json_encode($relevantContent, JSON_THROW_ON_ERROR));
     }
 
     /** @param list<mixed> $packages @return array<string, array<string, mixed>> */

@@ -35,7 +35,7 @@ composer install --no-dev --no-scripts --no-plugins --prefer-dist --no-interacti
 }
 ```
 
-Пути `project.root`, `toolchain.spc`, `toolchain.micro` и `output` вычисляются относительно каталога manifest. Entry point обязан находиться внутри каталога проекта. Если в проекте есть `composer.json`, требуются корректные `composer.lock`, `vendor/autoload.php` и `vendor/composer/installed.json`. Состав, версии и доступные source/dist references production-пакетов в `vendor/` сверяются с `composer.lock`; dev-зависимости и расхождения останавливают сборку. SHA-256 lockfile записывается в metadata. Результат нельзя размещать внутри исходного дерева. Существующие artifact и manifest не перезаписываются.
+Пути `project.root`, `toolchain.spc`, `toolchain.micro` и `output` вычисляются относительно каталога manifest. Entry point обязан находиться внутри каталога проекта. Если в проекте есть `composer.json`, требуются корректные `composer.lock`, `vendor/autoload.php` и `vendor/composer/installed.json`. Packager сверяет Composer `content-hash`, состав и версии production-пакетов и доступные source/dist references в `vendor/` с lockfile; устаревший lockfile, dev-зависимости и расхождения останавливают сборку. SHA-256 lockfile записывается в metadata. Результат нельзя размещать внутри исходного дерева. Существующие artifact и manifest не перезаписываются.
 
 ### Лицензированная сборка
 
@@ -94,7 +94,7 @@ php bin/localzet-packager validate packager.json
 php -d phar.readonly=0 bin/localzet-packager build packager.json
 ```
 
-Успешная сборка создаёт исполняемый файл, `my-application.manifest.json` и `my-application.spdx.json`. Metadata содержит target, проверенные PHP version и загруженные extensions, обязательные extensions из manifest, версии backend и SHA-256 lockfile, `micro.sfx`, бинарника и SBOM. SPDX 2.3 SBOM описывает приложение и production-пакеты из `composer.lock`, добавляет Composer PURL и известные связи зависимостей. Неподтверждённые сведения о лицензиях обозначаются `NOASSERTION`; это инвентаризация по lockfile, а не независимый анализ исходников. Перед сборкой CLI запускает временный probe на основе указанного `micro.sfx`, сравнивает точную версию PHP и наличие всех заявленных расширений. Дочерние процессы имеют таймаут 300 секунд, который записывается в metadata.
+Успешная сборка создаёт исполняемый файл, `my-application.manifest.json` и `my-application.spdx.json`. Одновременные сборки в одном каталоге результата выполняются по очереди; повторная сборка с тем же именем после появления любого файла комплекта будет отклонена. Metadata содержит target, проверенные PHP version и загруженные extensions, обязательные extensions из manifest, версии backend и SHA-256 lockfile, `micro.sfx`, бинарника и SBOM. SPDX 2.3 SBOM описывает приложение и production-пакеты из `composer.lock`, добавляет Composer PURL и известные связи зависимостей. Неподтверждённые сведения о лицензиях обозначаются `NOASSERTION`; это инвентаризация по lockfile, а не независимый анализ исходников. Перед сборкой CLI запускает временный probe на основе указанного `micro.sfx`, сравнивает точную версию PHP и наличие всех заявленных расширений. Дочерние процессы имеют таймаут 300 секунд, который записывается в metadata.
 
 ## Подпись и проверка артефакта
 
