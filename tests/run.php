@@ -222,10 +222,19 @@ PHP;
     $workers = [];
     $firstStarted = $root . '/first-build-started';
     $secondStarted = $root . '/second-build-started';
-    $startWorker = static function (string $workerManifest, string $startedPath) use (&$workers): void {
+    $startWorker = static function (string $workerManifest, string $startedPath, bool $assertBuildLock = false) use (&$workers, $root): void {
         $pipes = [];
         $process = proc_open(
-            [PHP_BINARY, '-d', 'phar.readonly=0', __DIR__ . '/fixtures/build-worker.php', $workerManifest, $startedPath],
+            [
+                PHP_BINARY,
+                '-d',
+                'phar.readonly=0',
+                __DIR__ . '/fixtures/build-worker.php',
+                $workerManifest,
+                $startedPath,
+                $assertBuildLock ? 'assert-lock' : 'build',
+                $root . '/output',
+            ],
             [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
         );
@@ -282,9 +291,8 @@ PHP;
     try {
         $startWorker($concurrentManifestPath, $firstStarted);
         $waitForFile($callLog, 0);
-        $startWorker($concurrentManifestPath, $secondStarted);
+        $startWorker($concurrentManifestPath, $secondStarted, true);
         $waitForFile($secondStarted, 1);
-        usleep(100000);
         file_put_contents($releaseBuild, 'release');
 
         [$firstExit, $firstOutput] = $collectWorker(0);
