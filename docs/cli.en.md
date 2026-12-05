@@ -33,7 +33,7 @@ Packager itself does not run Composer, project scripts or application code. Buil
 }
 ```
 
-Paths for the project, toolchain and output are resolved relative to the manifest. The entrypoint must be inside the project root. Composer projects must provide a valid `composer.lock`, `vendor/autoload.php` and `vendor/composer/installed.json`. Production package names, versions and available source/dist references in `vendor/` are checked against the lockfile; development dependencies and mismatches are rejected. The lockfile SHA-256 is written to metadata. Output cannot be placed inside the source tree, and existing artifacts or metadata are never overwritten.
+Paths for the project, toolchain and output are resolved relative to the manifest. The entrypoint must be inside the project root. Composer projects must provide a valid `composer.lock`, `vendor/autoload.php` and `vendor/composer/installed.json`. Packager checks the Composer `content-hash`, production package names and versions, and available source/dist references in `vendor/` against the lockfile; stale lockfiles, development dependencies and mismatches are rejected. The lockfile SHA-256 is written to metadata. Output cannot be placed inside the source tree, and existing artifacts or metadata are never overwritten.
 
 ### Licensed builds
 
@@ -92,7 +92,7 @@ php bin/localzet-packager validate packager.json
 php -d phar.readonly=0 bin/localzet-packager build packager.json
 ```
 
-Build writes an executable, a neighboring JSON metadata file, and an SPDX 2.3 SBOM (`<artifact>.spdx.json`). The SBOM describes the application and production packages from `composer.lock`, adds Composer PURLs and known dependency relationships, and uses `NOASSERTION` for unverified license data. It is a lockfile-based inventory, not an independent source analysis. Metadata records hashes for the artifact, SBOM, micro runtime, and Composer lockfile where applicable. The CLI temporarily appends a capability probe to a copy of `micro.sfx` and checks that the runtime can execute it before packaging. Child processes have a 300-second timeout recorded in metadata.
+Build writes an executable, a neighboring JSON metadata file, and an SPDX 2.3 SBOM (`<artifact>.spdx.json`). Concurrent builds that target the same output directory are serialized; a later build with the same artifact name is rejected once any bundle file exists. The SBOM describes the application and production packages from `composer.lock`, adds Composer PURLs and known dependency relationships, and uses `NOASSERTION` for unverified license data. It is a lockfile-based inventory, not an independent source analysis. Metadata records hashes for the artifact, SBOM, micro runtime, and Composer lockfile where applicable. The CLI temporarily appends a capability probe to a copy of `micro.sfx` and checks that the runtime can execute it before packaging. Child processes have a 300-second timeout recorded in metadata.
 
 ## Sign and verify an artifact
 

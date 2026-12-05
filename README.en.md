@@ -48,6 +48,13 @@ The signature binds the executable, metadata and SBOM. Obtain the verification k
 
 Do not include secrets, private keys or certificates in the project tree. Build in an isolated directory with only the intended production source and dependencies. Licensed artifacts require `curl`, `pcntl`, `posix`, `sodium`, `proc_open` and Localzet Server 7 or newer. They keep a local access token and signed lease in owner-only files; the license key itself is not stored. A signed lease is valid for no more than seven days, and a release or product-version upgrade requires an online renewal before the new binary starts. The License API is implemented in a private GitHub repository, but the production endpoint, HTTPS ingress and KMS signing key are not deployed. Licensed customer releases must wait for production verification. Micro SAPI and PHAR packaging do not encrypt source code. No anti-tamper guarantee is made.
 
+## Contributing and support
+
+- [Contributing guide](.github/CONTRIBUTING.md)
+- [Code of Conduct](.github/CODE_OF_CONDUCT.md)
+- [Report a vulnerability](.github/SECURITY.md)
+- [Get support](.github/SUPPORT.md)
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).

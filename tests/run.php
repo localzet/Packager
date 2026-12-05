@@ -107,7 +107,8 @@ mkdir($root . '/output', 0700);
     file_put_contents($root . '/project/server.php', "<?php echo 'packaged-ok';\n");
 file_put_contents($root . '/project/.env', "SECRET=must-not-be-packaged\n");
 file_put_contents($root . '/project/composer.json', '{"name":"fixture/application","require":{"fixture/runtime":"1.0.0"}}');
-file_put_contents($root . '/project/composer.lock', '{"packages":[{"name":"fixture/runtime","version":"1.0.0","require":{"fixture/transitive":"^1.0"}},{"name":"fixture/transitive","version":"1.2.0"}],"packages-dev":[]}');
+$composerLockJson = '{"content-hash":"7bc6065e3e98a6be91c7edaf326ea0fe","packages":[{"name":"fixture/runtime","version":"1.0.0","require":{"fixture/transitive":"^1.0"}},{"name":"fixture/transitive","version":"1.2.0"}],"packages-dev":[]}';
+file_put_contents($root . '/project/composer.lock', $composerLockJson);
 file_put_contents($root . '/project/vendor/autoload.php', "<?php\n");
 file_put_contents($root . '/project/vendor/composer/installed.json', '{"dev":false,"packages":[{"name":"fixture/runtime","version":"1.0.0","dev_requirement":false},{"name":"fixture/transitive","version":"1.2.0","dev_requirement":false}]}');
 $fakeRuntime = json_encode([
@@ -172,6 +173,154 @@ try {
     expect($sbom['packages'][1]['externalRefs'][0]['referenceLocator'] === 'pkg:composer/fixture/runtime@1.0.0', 'SBOM is missing the Composer package URL.');
     expect(in_array(['spdxElementId' => 'SPDXRef-Application', 'relationshipType' => 'DEPENDS_ON', 'relatedSpdxElement' => $sbom['packages'][1]['SPDXID']], $sbom['relationships'], true), 'SBOM is missing the application dependency relationship.');
     expect(in_array(['spdxElementId' => $sbom['packages'][1]['SPDXID'], 'relationshipType' => 'DEPENDS_ON', 'relatedSpdxElement' => $sbom['packages'][2]['SPDXID']], $sbom['relationships'], true), 'SBOM is missing the transitive dependency relationship.');
+
+    $composerJsonPath = $root . '/project/composer.json';
+    $originalComposerJson = (string)file_get_contents($composerJsonPath);
+    file_put_contents($composerJsonPath, '{"name":"fixture/application","require":{"fixture/runtime":"^2.0"}}');
+    try {
+        Manifest::load($root . '/packager.json');
+        throw new RuntimeException('Manifest accepted composer.json requirements that do not match composer.lock.');
+    } catch (\InvalidArgumentException $exception) {
+        expect(str_contains($exception->getMessage(), 'out of date with composer.json'), 'Stale Composer lock failed for an unexpected reason.');
+    } finally {
+        file_put_contents($composerJsonPath, $originalComposerJson);
+    }
+
+    $concurrentManifest = $manifest;
+    $concurrentManifest['toolchain']['spc'] = 'concurrent-spc';
+    $concurrentManifest['output'] = 'output/concurrent-artifact';
+    $concurrentManifestPath = $root . '/concurrent-packager.json';
+    file_put_contents($concurrentManifestPath, json_encode($concurrentManifest, JSON_THROW_ON_ERROR));
+    $callLog = $root . '/concurrent-build-calls';
+    $releaseBuild = $root . '/release-concurrent-build';
+    $spcSource = <<<'PHP'
+#!/usr/bin/env php
+<?php
+if (($argv[1] ?? '') === '--version') {
+    echo "static-php-cli 2.8.6\n";
+    exit(0);
+}
+file_put_contents(__CALL_LOG__, "called\n", FILE_APPEND | LOCK_EX);
+$deadline = microtime(true) + 10;
+while (!is_file(__RELEASE_BUILD__) && microtime(true) < $deadline) usleep(10000);
+$output = '';
+$input = '';
+foreach (array_slice($argv, 1) as $argument) {
+    if (str_starts_with($argument, '--output=')) $output = substr($argument, 9);
+    if (str_ends_with($argument, '.phar')) $input = $argument;
+}
+if ($output === '' || $input === '' || !is_file(__RELEASE_BUILD__)) exit(2);
+copy($input, $output);
+PHP;
+    file_put_contents($root . '/concurrent-spc', str_replace(
+        ['__CALL_LOG__', '__RELEASE_BUILD__'],
+        [var_export($callLog, true), var_export($releaseBuild, true)],
+        $spcSource,
+    ));
+    chmod($root . '/concurrent-spc', 0700);
+
+    $workers = [];
+    $firstStarted = $root . '/first-build-started';
+    $secondStarted = $root . '/second-build-started';
+    $startWorker = static function (string $workerManifest, string $startedPath, bool $assertBuildLock = false) use (&$workers, $root): void {
+        $pipes = [];
+        $process = proc_open(
+            [
+                PHP_BINARY,
+                '-d',
+                'phar.readonly=0',
+                __DIR__ . '/fixtures/build-worker.php',
+                $workerManifest,
+                $startedPath,
+                $assertBuildLock ? 'assert-lock' : 'build',
+                $root . '/output',
+            ],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        if (!is_resource($process)) {
+            throw new RuntimeException('Could not start the concurrent Packager build test.');
+        }
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        $workers[] = [$process, $pipes];
+    };
+    $waitForFile = static function (string $path, int $workerIndex) use (&$workers): void {
+        $deadline = microtime(true) + 10;
+        while (!is_file($path) && microtime(true) < $deadline) {
+            [$process, $pipes] = $workers[$workerIndex];
+            $status = proc_get_status($process);
+            if (!$status['running']) {
+                $output = (string)stream_get_contents($pipes[1]) . (string)stream_get_contents($pipes[2]);
+                throw new RuntimeException('Concurrent Packager worker exited before publishing its marker: ' . trim($output));
+            }
+            usleep(10000);
+        }
+        expect(is_file($path), 'Timed out waiting for concurrent Packager marker: ' . $path);
+    };
+    $collectWorker = static function (int $index) use (&$workers): array {
+        [$process, $pipes] = $workers[$index];
+        $stdout = '';
+        $stderr = '';
+        $deadline = microtime(true) + 10;
+        do {
+            $stdout .= (string)stream_get_contents($pipes[1]);
+            $stderr .= (string)stream_get_contents($pipes[2]);
+            $status = proc_get_status($process);
+            if (!$status['running']) {
+                $stdout .= (string)stream_get_contents($pipes[1]);
+                $stderr .= (string)stream_get_contents($pipes[2]);
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                proc_terminate($process);
+                throw new RuntimeException('Timed out collecting a concurrent Packager build.');
+            }
+            usleep(10000);
+        } while (true);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($process);
+        if ($exitCode === -1 && $status['exitcode'] >= 0) {
+            $exitCode = $status['exitcode'];
+        }
+        $workers[$index] = [null, []];
+
+        return [$exitCode, (string)$stdout . (string)$stderr];
+    };
+    try {
+        $startWorker($concurrentManifestPath, $firstStarted);
+        $waitForFile($callLog, 0);
+        $startWorker($concurrentManifestPath, $secondStarted, true);
+        $waitForFile($secondStarted, 1);
+        file_put_contents($releaseBuild, 'release');
+
+        [$firstExit, $firstOutput] = $collectWorker(0);
+        [$secondExit, $secondOutput] = $collectWorker(1);
+        expect($firstExit === 0 && str_contains($firstOutput, 'build complete'), 'First concurrent build did not complete successfully (exit ' . $firstExit . '): ' . $firstOutput);
+        expect($secondExit === 1 && str_contains($secondOutput, 'Refusing to overwrite an existing artifact'), 'Second concurrent build did not refuse the published artifact: ' . $secondOutput);
+        expect(substr_count((string)file_get_contents($callLog), 'called') === 1, 'Concurrent builds invoked static-php-cli more than once for the same output.');
+        $concurrentBinary = $root . '/output/concurrent-artifact';
+        $concurrentMetadata = json_decode((string)file_get_contents($concurrentBinary . '.manifest.json'), true, 16, JSON_THROW_ON_ERROR);
+        $concurrentSbom = $concurrentBinary . '.spdx.json';
+        expect(hash_file('sha256', $concurrentBinary) === $concurrentMetadata['artifact']['sha256'], 'Concurrent build left mismatched binary metadata.');
+        expect(hash_file('sha256', $concurrentSbom) === $concurrentMetadata['sbom']['sha256'], 'Concurrent build left mismatched SBOM metadata.');
+    } finally {
+        file_put_contents($releaseBuild, 'release');
+        foreach ($workers as [$process, $pipes]) {
+            if (is_resource($process)) {
+                proc_terminate($process);
+            }
+            foreach ($pipes as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
+            if (is_resource($process)) {
+                proc_close($process);
+            }
+        }
+    }
 
     $signatures = new ArtifactSignature();
     $privateKey = $root . '/release-private.key';
@@ -435,6 +584,7 @@ try {
     expect(proc_close($run) === 0 && trim((string)$stdout) === 'packaged-ok', 'Packaged PHAR did not execute: ' . (string)$stderr);
 
     $licensedComposer = [
+        'content-hash' => 'a17799da29db29d0a6570f0ead799c63',
         'packages' => [
             ['name' => 'fixture/runtime', 'version' => '1.0.0', 'require' => ['fixture/transitive' => '^1.0']],
             ['name' => 'fixture/transitive', 'version' => '1.2.0'],
@@ -635,7 +785,7 @@ PHP
     }
 
     file_put_contents($root . '/project/composer.json', '{"name":"fixture/application","require":{"fixture/runtime":"1.0.0"}}');
-    file_put_contents($root . '/project/composer.lock', '{"packages":[{"name":"fixture/runtime","version":"1.0.0","require":{"fixture/transitive":"^1.0"}},{"name":"fixture/transitive","version":"1.2.0"}],"packages-dev":[]}');
+    file_put_contents($root . '/project/composer.lock', $composerLockJson);
     file_put_contents($root . '/project/vendor/composer/installed.json', '{"dev":false,"packages":[{"name":"fixture/runtime","version":"1.0.0","dev_requirement":false},{"name":"fixture/transitive","version":"1.2.0","dev_requirement":false}]}');
     file_put_contents($root . '/project/vendor/autoload.php', "<?php\n");
 
